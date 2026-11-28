@@ -2311,3 +2311,206 @@ async def test_get_activity_fit_data_without_weigh_ins_omits_w_per_kg(
     data = json.loads(result[0][0].text)
     assert "rider_weight_kg" not in data
     assert "avg_w_per_kg" not in data["session"]
+
+
+# ---------------------------------------------------------------------------
+# Forerunner 970 running extras
+# ---------------------------------------------------------------------------
+
+_RUN_START = datetime.datetime(2026, 11, 28, 8, 40, 20)
+
+
+def _fr970_run_messages():
+    """Two 60 s laps of a run with FR970 record fields (undocumented fields
+    are keyed by FIT definition number, as fitparse's get_value matches them)."""
+    messages = []
+    for i in range(120):
+        fields = {
+            "timestamp": _RUN_START + datetime.timedelta(seconds=i),
+            "heart_rate": 150,
+            "cadence": 85,
+            "vertical_oscillation": 88.0,
+            "stance_time": 260.0,
+            "vertical_ratio": 8.7,
+            "step_length": 1010.0,
+            137: 100 - i // 10,  # stamina potential
+            138: 100 - i // 6,  # stamina actual
+            108: 3500 + (i % 3) * 100,  # respiration x100
+        }
+        if i >= 10:  # performance condition appears after ~10 s
+            fields[90] = -2 if i < 60 else -4
+        messages.append(_make_mock_fit_message("record", fields))
+    for n in range(2):
+        messages.append(_make_mock_fit_message("lap", {
+            "start_time": _RUN_START + datetime.timedelta(seconds=60 * n),
+            "total_elapsed_time": 60.0,
+            "avg_running_cadence": 84,
+            "avg_fractional_cadence": 0.5,
+            "avg_vertical_oscillation": 89.1,
+            "avg_stance_time": 260.4,
+            "avg_vertical_ratio": 8.66,
+            "avg_step_length": 1034.4,
+            "wkt_step_index": 0,
+        }))
+    messages.append(_make_mock_fit_message("session", {
+        "sport": "running",
+        "start_time": _RUN_START,
+        "total_elapsed_time": 120.0,
+        "avg_cadence": 85,
+        "avg_running_cadence": 85,
+        "avg_fractional_cadence": 0.25,
+        "max_running_cadence": 89,
+        "avg_vertical_oscillation": 88.1,
+        "avg_stance_time": 260.0,
+        "avg_vertical_ratio": 8.7,
+        "avg_step_length": 1012.8,
+    }))
+    messages.append(_make_mock_fit_message("device_info", {
+        "device_index": "creator", "source_type": "local", "garmin_product": 4565,
+    }))
+    messages.append(_make_mock_fit_message("device_info", {
+        "device_index": 3,
+        "source_type": "antplus",
+        "antplus_device_type": "heart_rate",
+        "manufacturer": "garmin",
+        "garmin_product": 3299,
+        "battery_status": "ok",
+    }))
+    messages.append(_make_mock_fit_message("workout", {
+        "wkt_name": "Basis", "sport": "running", "num_valid_steps": 1,
+    }))
+    messages.append(_make_mock_fit_message("workout_step", {
+        "message_index": 0,
+        "duration_type": "time",
+        "duration_time": 2700.0,
+        "target_type": "speed",
+        "target_speed_zone": 0,
+        "custom_target_speed_low": 2.611,
+        "custom_target_speed_high": 2.972,
+        "intensity": 5,
+    }))
+    return messages
+
+
+@pytest.mark.asyncio
+async def test_get_activity_fit_data_fr970_session_summaries(
+    app_with_activity_analysis, mock_garmin_client
+):
+    """Performance condition, stamina, respiration and running dynamics."""
+    data = await _call_fit_data(
+        app_with_activity_analysis, mock_garmin_client, _fr970_run_messages()
+    )
+    session = data["session"]
+
+    assert session["performance_condition"] == {"first": -2, "last": -4, "min": -4, "max": -2}
+    assert session["stamina_actual_pct"] == {"start": 100, "end": 81, "min": 81}
+    assert session["stamina_potential_pct"] == {"start": 100, "end": 89, "min": 89}
+    assert session["respiration_rate_brpm"] == {"avg": 36.0, "max": 37.0}
+    assert session["avg_vertical_oscillation_mm"] == 88.1
+    assert session["avg_stance_time_ms"] == 260.0
+    assert session["avg_vertical_ratio_pct"] == 8.7
+    assert session["avg_step_length_mm"] == 1012.8
+    assert session["avg_running_cadence_spm"] == 170.5
+    assert session["max_running_cadence_spm"] == 178.0
+    assert session["avg_cadence_rpm"] == 85  # unchanged legacy field
+    assert "community-derived" in data["community_derived_fields_note"]
+
+
+@pytest.mark.asyncio
+async def test_get_activity_fit_data_fr970_per_lap_summaries(
+    app_with_activity_analysis, mock_garmin_client
+):
+    data = await _call_fit_data(
+        app_with_activity_analysis, mock_garmin_client, _fr970_run_messages()
+    )
+    lap1, lap2 = data["laps"]
+
+    assert lap1["performance_condition"] == {"first": -2, "last": -2, "min": -2, "max": -2}
+    assert lap2["performance_condition"]["last"] == -4
+    assert lap1["stamina_actual_pct"] == {"start": 100, "end": 91, "min": 91}
+    assert lap2["stamina_actual_pct"]["start"] == 90
+    assert lap1["respiration_rate_brpm"]["max"] == 37.0
+    assert lap1["avg_running_cadence_spm"] == 169.0
+    assert lap1["avg_step_length_mm"] == 1034.4
+    assert lap1["workout_step_index"] == 0
+
+
+@pytest.mark.asyncio
+async def test_get_activity_fit_data_fr970_workout_and_sensors(
+    app_with_activity_analysis, mock_garmin_client
+):
+    data = await _call_fit_data(
+        app_with_activity_analysis, mock_garmin_client, _fr970_run_messages()
+    )
+
+    assert data["workout"]["name"] == "Basis"
+    step = data["workout"]["steps"][0]
+    assert step["duration_s"] == 2700.0
+    assert step["intensity"] == "interval"
+    assert step["target_speed_low_mps"] == 2.611
+    assert step["target_speed_high_mps"] == 2.972
+    assert step["target_pace_slow_min_per_km"] == "6:23"
+    assert step["target_pace_fast_min_per_km"] == "5:36"
+    assert "target_speed_zone" not in step  # 0 = custom range
+
+    assert data["sensors"] == [{
+        "device_index": 3,
+        "source_type": "antplus",
+        "device_type": "heart_rate",
+        "manufacturer": "garmin",
+        "product": 3299,
+        "battery_status": "ok",
+    }]
+    assert data["heart_rate_source"] == "external_hr_sensor"
+
+
+@pytest.mark.asyncio
+async def test_get_activity_fit_data_workout_hr_and_power_targets(
+    app_with_activity_analysis, mock_garmin_client
+):
+    """FIT custom HR/power targets: >100 / >1000 are absolute (offset)."""
+    messages = [
+        _make_mock_fit_message("workout_step", {
+            "message_index": 0,
+            "custom_target_heart_rate_low": 240,
+            "custom_target_heart_rate_high": 80,
+            "custom_target_power_low": 1250,
+            "custom_target_power_high": 95,
+        }),
+        _make_mock_fit_message("device_info", {"source_type": "local"}),
+    ]
+    data = await _call_fit_data(app_with_activity_analysis, mock_garmin_client, messages)
+
+    step = data["workout"]["steps"][0]
+    assert step["target_heart_rate_low_bpm"] == 140
+    assert step["target_heart_rate_high_pct_hrmax"] == 80
+    assert step["target_power_low_w"] == 250
+    assert step["target_power_high_pct_ftp"] == 95
+    assert data["sensors"] == []
+    assert data["heart_rate_source"] == "no_external_hr_sensor"
+
+
+@pytest.mark.asyncio
+async def test_get_activity_fit_data_cycling_without_fr970_fields(
+    app_with_activity_analysis, mock_garmin_client
+):
+    """Files without the new fields get none of the new keys."""
+    messages = [
+        _make_mock_fit_message("record", {
+            "timestamp": _RUN_START + datetime.timedelta(seconds=i),
+            "power": 200,
+            "cadence": 90,
+        })
+        for i in range(30)
+    ]
+    messages.append(_make_mock_fit_message("session", {
+        "sport": "cycling", "start_time": _RUN_START, "total_elapsed_time": 30.0,
+        "avg_cadence": 90,
+    }))
+    data = await _call_fit_data(app_with_activity_analysis, mock_garmin_client, messages)
+
+    for key in ("performance_condition", "stamina_actual_pct", "respiration_rate_brpm",
+                "avg_running_cadence_spm", "avg_vertical_oscillation_mm"):
+        assert key not in data["session"]
+    for key in ("community_derived_fields_note", "workout", "sensors", "heart_rate_source"):
+        assert key not in data

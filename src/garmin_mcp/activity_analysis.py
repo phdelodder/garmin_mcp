@@ -1347,6 +1347,7 @@ def _curate_session(message) -> Dict[str, Any]:
     if session["avg_left_power_pct"] is not None:
         session["avg_right_power_pct"] = round(100.0 - session["avg_left_power_pct"], 1)
     session = {k: v for k, v in session.items() if v is not None}
+    session.update(_running_dynamics_from_summary(message))
 
     # Variability Index
     np_w = session.get("normalized_power_w")
@@ -1383,6 +1384,207 @@ def _records_in_session(records: List[Dict], session: Dict) -> Optional[List[Dic
     return [r for r, t in zip(records, times) if start <= t < end]
 
 
+# ---------------------------------------------------------------------------
+# Running watch extras (Forerunner 970 and similar)
+# ---------------------------------------------------------------------------
+
+# Undocumented record fields, decoded by community reverse engineering (not in
+# Garmin's public FIT profile). fitparse names them ``unknown_<def_num>`` and
+# its get_value() only matches those by the integer definition number.
+_FIT_RECORD_PERFORMANCE_CONDITION = 90  # sint8, e.g. -2
+_FIT_RECORD_STAMINA_POTENTIAL = 137  # %, 0-100
+_FIT_RECORD_STAMINA_ACTUAL = 138  # %, 0-100
+_FIT_RECORD_RESPIRATION_X100 = 108  # breaths/min * 100
+
+COMMUNITY_DERIVED_FIELD_NOTE = (
+    "performance_condition, stamina_actual_pct, stamina_potential_pct and "
+    "respiration_rate_brpm come from undocumented FIT record fields 90, 138, "
+    "137 and 108. Their meaning is community-derived (reverse engineered), "
+    "not from Garmin's official FIT profile."
+)
+
+# FIT 'intensity' enum; older fitparse profiles only know 0-3.
+_FIT_INTENSITY = {
+    0: "active", 1: "rest", 2: "warmup", 3: "cooldown",
+    4: "recovery", 5: "interval", 6: "other",
+}
+
+
+def _running_extras_from_record(message) -> Dict[str, Any]:
+    """Running dynamics and FR970 physiological fields of one record message."""
+    extras: Dict[str, Any] = {
+        "vertical_oscillation_mm": _get_field(message, "vertical_oscillation"),
+        "stance_time_ms": _get_field(message, "stance_time"),
+        "vertical_ratio_pct": _get_field(message, "vertical_ratio"),
+        "step_length_mm": _get_field(message, "step_length"),
+        "performance_condition": _get_field(message, _FIT_RECORD_PERFORMANCE_CONDITION),
+        "stamina_potential_pct": _get_field(message, _FIT_RECORD_STAMINA_POTENTIAL),
+        "stamina_actual_pct": _get_field(message, _FIT_RECORD_STAMINA_ACTUAL),
+    }
+    # Newer FIT profiles name field 108 enhanced_respiration_rate and apply
+    # the /100 scale themselves; respiration_rate (99) is whole breaths/min.
+    resp = _get_field(message, "enhanced_respiration_rate", "respiration_rate")
+    if resp is None:
+        raw = _get_field(message, _FIT_RECORD_RESPIRATION_X100)
+        if isinstance(raw, (int, float)):
+            resp = raw / 100.0
+    if isinstance(resp, (int, float)) and 0 < resp < 120:
+        extras["respiration_rate_brpm"] = round(resp, 2)
+    # Invalid-value sentinels for sint8/uint8 are decoded to None by fitparse;
+    # guard anyway against out-of-range values.
+    pc = extras["performance_condition"]
+    if not isinstance(pc, (int, float)) or not -50 <= pc <= 50:
+        extras["performance_condition"] = None
+    for key in ("stamina_potential_pct", "stamina_actual_pct"):
+        v = extras[key]
+        if not isinstance(v, (int, float)) or not 0 <= v <= 100:
+            extras[key] = None
+    return extras
+
+
+def _summarize_running_extras(records: List[Dict]) -> Dict[str, Any]:
+    """Summaries of FR970 record fields (only those present) over records."""
+    summary: Dict[str, Any] = {}
+
+    pc = [r["performance_condition"] for r in records if "performance_condition" in r]
+    if pc:
+        summary["performance_condition"] = {
+            "first": pc[0], "last": pc[-1], "min": min(pc), "max": max(pc),
+        }
+    for key in ("stamina_actual_pct", "stamina_potential_pct"):
+        vals = [r[key] for r in records if key in r]
+        if vals:
+            summary[key] = {"start": vals[0], "end": vals[-1], "min": min(vals)}
+    resp = [r["respiration_rate_brpm"] for r in records if "respiration_rate_brpm" in r]
+    if resp:
+        summary["respiration_rate_brpm"] = {
+            "avg": round(sum(resp) / len(resp), 1),
+            "max": round(max(resp), 1),
+        }
+    return summary
+
+
+def _running_dynamics_from_summary(message) -> Dict[str, Any]:
+    """Running dynamics + steps/min cadence from a session or lap message."""
+    out: Dict[str, Any] = {
+        "avg_vertical_oscillation_mm": _get_field(message, "avg_vertical_oscillation"),
+        "avg_stance_time_ms": _get_field(message, "avg_stance_time"),
+        "avg_stance_time_balance_pct": _get_field(message, "avg_stance_time_balance"),
+        "avg_vertical_ratio_pct": _get_field(message, "avg_vertical_ratio"),
+        "avg_step_length_mm": _get_field(message, "avg_step_length"),
+    }
+    # FIT stores run cadence as strides/min (one foot); steps/min = x2.
+    # avg_running_cadence only resolves for running/walking sport.
+    avg_rc = _get_field(message, "avg_running_cadence")
+    if isinstance(avg_rc, (int, float)):
+        frac = _get_field(message, "avg_fractional_cadence")
+        frac = frac if isinstance(frac, (int, float)) else 0.0
+        out["avg_running_cadence_spm"] = round((avg_rc + frac) * 2, 1)
+    max_rc = _get_field(message, "max_running_cadence")
+    if isinstance(max_rc, (int, float)):
+        frac = _get_field(message, "max_fractional_cadence")
+        frac = frac if isinstance(frac, (int, float)) else 0.0
+        out["max_running_cadence_spm"] = round((max_rc + frac) * 2, 1)
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def _speed_to_pace(speed_mps) -> Optional[str]:
+    """m/s to 'm:ss' per km, or None."""
+    if not isinstance(speed_mps, (int, float)) or speed_mps <= 0:
+        return None
+    total_s = int(round(1000.0 / speed_mps))
+    return f"{total_s // 60}:{total_s % 60:02d}"
+
+
+def _curate_workout_step(message) -> Dict[str, Any]:
+    """Curate a FIT ``workout_step`` (planned step) into readable targets."""
+    intensity = _get_field(message, "intensity")
+    if isinstance(intensity, int):
+        intensity = _FIT_INTENSITY.get(intensity, intensity)
+    step: Dict[str, Any] = {
+        "step_index": _get_field(message, "message_index"),
+        "step_name": _get_field(message, "wkt_step_name"),
+        "notes": _get_field(message, "notes"),
+        "intensity": intensity,
+        "duration_type": _get_field(message, "duration_type"),
+        "duration_s": _get_field(message, "duration_time"),
+        "duration_distance_m": _get_field(message, "duration_distance"),
+        "duration_calories": _get_field(message, "duration_calories"),
+        "duration_step": _get_field(message, "duration_step"),
+        "target_type": _get_field(message, "target_type"),
+        "repeat_steps": _get_field(message, "repeat_steps"),
+    }
+
+    low = _get_field(message, "custom_target_speed_low")
+    high = _get_field(message, "custom_target_speed_high")
+    if low is not None or high is not None:
+        step["target_speed_low_mps"] = low
+        step["target_speed_high_mps"] = high
+        # Higher speed = faster pace.
+        step["target_pace_slow_min_per_km"] = _speed_to_pace(low)
+        step["target_pace_fast_min_per_km"] = _speed_to_pace(high)
+
+    # FIT encodes custom HR as %HRmax (0-100) or bpm + 100, and custom power
+    # as %FTP (0-1000) or watts + 1000.
+    for key, offset, unit_abs, unit_pct in (
+        ("heart_rate", 100, "bpm", "pct_hrmax"),
+        ("power", 1000, "w", "pct_ftp"),
+    ):
+        for bound in ("low", "high"):
+            v = _get_field(message, f"custom_target_{key}_{bound}")
+            if not isinstance(v, (int, float)):
+                continue
+            if v > offset:
+                step[f"target_{key}_{bound}_{unit_abs}"] = v - offset
+            else:
+                step[f"target_{key}_{bound}_{unit_pct}"] = v
+    for bound in ("low", "high"):
+        v = _get_field(message, f"custom_target_cadence_{bound}")
+        if v is not None:
+            step[f"target_cadence_{bound}"] = v
+    for name in ("target_hr_zone", "target_power_zone", "target_speed_zone"):
+        v = _get_field(message, name)
+        if v:  # 0 means "custom range"
+            step[name] = v
+    return {k: v for k, v in step.items() if v is not None}
+
+
+def _curate_sensor(message) -> Optional[Dict[str, Any]]:
+    """Curate a non-local FIT ``device_info`` (paired sensor), else None."""
+    source_type = _get_field(message, "source_type")
+    if source_type in (None, "local"):
+        return None
+    sensor = {
+        "device_index": _get_field(message, "device_index"),
+        "source_type": source_type,
+        "device_type": _get_field(
+            message, "antplus_device_type", "ble_device_type", "device_type"
+        ),
+        "manufacturer": _get_field(message, "manufacturer"),
+        "product": _get_field(message, "garmin_product", "product"),
+        "product_name": _get_field(message, "product_name"),
+        "serial_number": _get_field(message, "serial_number"),
+        "software_version": _get_field(message, "software_version"),
+        "battery_status": _get_field(message, "battery_status"),
+        "battery_voltage_v": _safe_round(_get_field(message, "battery_voltage"), 2),
+    }
+    return {k: v for k, v in sensor.items() if v is not None}
+
+
+def _records_in_window(records: List[Dict], start_time, elapsed_s) -> Optional[List[Dict]]:
+    """Records whose timestamp lies in [start_time, start_time + elapsed_s)."""
+    start = _parse_fit_timestamp(start_time)
+    if start is None or not elapsed_s:
+        return None
+    end = start + datetime.timedelta(seconds=float(elapsed_s))
+    out = []
+    for r in records:
+        t = _parse_fit_timestamp(r.get("timestamp"))
+        if t is not None and start <= t < end:
+            out.append(r)
+    return out
+
+
 def _parse_fit(
     fit_bytes: bytes,
     include_records: bool,
@@ -1416,6 +1618,10 @@ def _parse_fit(
     # Requires "Log HRV" enabled on the watch AND a chest strap paired.
     rr_pairs: List[tuple] = []  # (record_timestamp, rr_seconds)
     last_record_ts = None
+    workout_info: Optional[Dict[str, Any]] = None
+    workout_steps: List[Dict] = []
+    sensors: Dict[Any, Dict] = {}
+    saw_device_info = False
 
     # Track last values for context at shift time
     last_cadence: Optional[float] = None
@@ -1461,7 +1667,9 @@ def _parse_fit(
             if left_pct is not None:
                 lap["avg_left_power_pct"] = left_pct
                 lap["avg_right_power_pct"] = round(100.0 - left_pct, 1)
+            lap["workout_step_index"] = _get_field(message, "wkt_step_index")
             lap = {k: v for k, v in lap.items() if v is not None}
+            lap.update(_running_dynamics_from_summary(message))
 
             # Variability Index per lap
             np_w = lap.get("normalized_power_w")
@@ -1578,8 +1786,33 @@ def _parse_fit(
                 except (IndexError, TypeError):
                     pass
 
+            record.update(_running_extras_from_record(message))
             record = {k: v for k, v in record.items() if v is not None}
             records.append(record)
+
+        # ------------------------------------------------------------------
+        # Planned workout followed during the activity
+        # ------------------------------------------------------------------
+        elif msg_type == "workout":
+            workout_info = {
+                "name": _get_field(message, "wkt_name"),
+                "sport": _get_field(message, "sport"),
+                "sub_sport": _get_field(message, "sub_sport"),
+                "num_valid_steps": _get_field(message, "num_valid_steps"),
+            }
+            workout_info = {k: v for k, v in workout_info.items() if v is not None}
+        elif msg_type == "workout_step":
+            workout_steps.append(_curate_workout_step(message))
+
+        # ------------------------------------------------------------------
+        # Paired external sensors (ANT+/BLE). Written at start and end of
+        # the activity; keep the latest message per device_index.
+        # ------------------------------------------------------------------
+        elif msg_type == "device_info":
+            saw_device_info = True
+            sensor = _curate_sensor(message)
+            if sensor is not None:
+                sensors[sensor.get("device_index", len(sensors))] = sensor
 
         # ------------------------------------------------------------------
         # HRV — R-R intervals (one or more per message in field 'time')
@@ -1626,6 +1859,19 @@ def _parse_fit(
             )
     else:
         session = sessions[0] if sessions else {}
+
+    # FR970-style physiological summaries (performance condition, stamina,
+    # respiration) for the analysed session and per lap. Uses the session's
+    # records before any segment slicing.
+    running_extras = _summarize_running_extras(analysis_records) if analysis_records else {}
+    session.update(running_extras)
+    if running_extras:
+        for lap in laps:
+            lap_records = _records_in_window(
+                records, lap.get("start_time"), lap.get("total_elapsed_time_s")
+            )
+            if lap_records:
+                lap.update(_summarize_running_extras(lap_records))
 
     # Devices that don't write the record grade field: derive it from
     # altitude + distance so climbs, grade bins and shift terrain still work.
@@ -1699,6 +1945,22 @@ def _parse_fit(
 
     if grade_source:
         result["grade_source"] = grade_source
+
+    if running_extras:
+        result["community_derived_fields_note"] = COMMUNITY_DERIVED_FIELD_NOTE
+
+    if workout_info is not None or workout_steps:
+        workout_out = dict(workout_info or {})
+        workout_out["steps"] = workout_steps
+        result["workout"] = workout_out
+
+    if saw_device_info:
+        sensor_list = list(sensors.values())
+        result["sensors"] = sensor_list
+        external_hr = any(s.get("device_type") == "heart_rate" for s in sensor_list)
+        result["heart_rate_source"] = (
+            "external_hr_sensor" if external_hr else "no_external_hr_sensor"
+        )
 
     # HRV (time-domain) — always include summary if R-R data exists.
     # Raw R-R array only included when include_records=True (can be large).
@@ -1925,6 +2187,25 @@ def register_tools(app):
         - Temperature correlation: avg HR/power in hottest vs. coolest portions of ride
         - Power Duration Curve: best mean maximal power at 5s, 30s, 1min, 5min, 10min, 20min, 60min
         - Optional full per-second time series when include_records=True
+
+        Running / newer Garmin watch data (Forerunner 970 etc.; each key only
+        present when the file contains it, so other files are unaffected):
+        - Running dynamics per session and lap: avg_vertical_oscillation_mm,
+          avg_stance_time_ms, avg_vertical_ratio_pct, avg_step_length_mm, and
+          avg/max_running_cadence_spm in steps/min (FIT stores strides/min; the
+          legacy avg_cadence_rpm field keeps the raw strides/min value)
+        - performance_condition {first, last, min, max}, stamina_actual_pct and
+          stamina_potential_pct {start, end, min}, respiration_rate_brpm
+          {avg, max} per session and lap. These come from undocumented FIT
+          record fields 90/138/137/108 whose meaning is community-derived, not
+          official; community_derived_fields_note repeats this in the output
+        - workout: name of the planned workout followed and its steps with
+          duration and target ranges (speed also as min/km pace, custom HR as
+          bpm or %HRmax, power as W or %FTP); laps carry workout_step_index
+        - sensors: paired ANT+/BLE devices from device_info, and
+          heart_rate_source ("external_hr_sensor" when a heart_rate sensor such
+          as an HRM-Dual is paired, else "no_external_hr_sensor", i.e. wrist HR
+          on a watch)
 
         Multisport files (triathlon, duathlon) contain one session per leg. For
         these, the response adds multisport=true and a sessions list with every
