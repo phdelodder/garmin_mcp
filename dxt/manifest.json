@@ -320,6 +320,14 @@
       "description": "Get earned badges for user"
     },
     {
+      "name": "get_ecg_recording",
+      "description": "Get one ECG recording by id (from get_ecg_recordings)"
+    },
+    {
+      "name": "get_ecg_recordings",
+      "description": "List ECG (electrocardiogram) recordings made on an ECG-capable watch"
+    },
+    {
       "name": "get_endurance_score",
       "description": "Get endurance score data between dates"
     },

@@ -1688,3 +1688,51 @@ async def test_training_readiness_empty_dictionary_remains_no_data(
     mock_garmin_client.get_training_readiness.return_value = {}
     result = await app_with_health_wellness.call_tool("get_training_readiness", {"date": "2024-01-15"})
     assert result[0][0].text == "No training readiness data found for 2024-01-15"
+
+
+def _tool_text(result):
+    """Return the text payload of a FastMCP call_tool result."""
+    content = result[0] if isinstance(result, tuple) else result
+    return content[0].text
+
+
+@pytest.mark.asyncio
+async def test_get_ecg_recordings_strips_waveform(app_with_health_wellness, mock_garmin_client):
+    """Long sample arrays are summarised, metadata passes through."""
+    mock_garmin_client.get_ecg_list.return_value = {
+        "ecgs": [{"id": "abc", "rhythmClassification": "SINUS_RHYTHM",
+                  "samples": list(range(500))}]
+    }
+    result = await app_with_health_wellness.call_tool(
+        "get_ecg_recordings", {"start_date": "2026-11-01", "end_date": "2026-11-30"}
+    )
+    data = json.loads(_tool_text(result))
+    rec = data["ecgs"][0]
+    assert rec["rhythmClassification"] == "SINUS_RHYTHM"
+    assert rec["samples"]["omitted_samples"] == 500
+    assert rec["samples"]["max"] == 499
+    mock_garmin_client.get_ecg_list.assert_called_once_with("2026-11-01", "2026-11-30")
+
+
+@pytest.mark.asyncio
+async def test_get_ecg_recording_full_waveform(app_with_health_wellness, mock_garmin_client):
+    """include_waveform=True returns every sample."""
+    mock_garmin_client.get_ecg.return_value = {"id": "abc", "samples": list(range(500))}
+    result = await app_with_health_wellness.call_tool(
+        "get_ecg_recording", {"ecg_id": "abc", "include_waveform": True}
+    )
+    assert len(json.loads(_tool_text(result))["samples"]) == 500
+    mock_garmin_client.get_ecg.assert_called_once_with("abc")
+
+
+@pytest.mark.asyncio
+async def test_get_ecg_recordings_mfa_hint(app_with_health_wellness, mock_garmin_client):
+    """A 400 from the ECG service points at re-authentication with MFA."""
+    mock_garmin_client.get_ecg_list.side_effect = GarminConnectConnectionError(
+        "API call client error (400): API Error 400"
+    )
+    result = await app_with_health_wellness.call_tool(
+        "get_ecg_recordings", {"start_date": "2026-11-01"}
+    )
+    text = _tool_text(result)
+    assert "mfa_required" in text and "--force-reauth" in text

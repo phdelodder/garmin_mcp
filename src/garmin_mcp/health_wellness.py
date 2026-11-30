@@ -484,6 +484,42 @@ def _body_comp_gate_failure(xs: List[float]) -> Optional[str]:
     return None
 
 
+# Sample arrays longer than this are treated as waveform data and summarised.
+_ECG_WAVEFORM_MIN_LEN = 200
+
+
+def _strip_ecg_waveform(obj):
+    """Replace long numeric sample arrays with a small summary, recursively."""
+    if isinstance(obj, dict):
+        return {k: _strip_ecg_waveform(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        if len(obj) > _ECG_WAVEFORM_MIN_LEN and all(
+            isinstance(x, (int, float)) and not isinstance(x, bool) for x in obj
+        ):
+            return {
+                "omitted_samples": len(obj),
+                "min": min(obj),
+                "max": max(obj),
+                "note": "raw waveform omitted; pass include_waveform=True",
+            }
+        return [_strip_ecg_waveform(x) for x in obj]
+    return obj
+
+
+def _ecg_error(what, e):
+    msg = str(e)
+    if "400" in msg or "401" in msg or "403" in msg:
+        return (
+            f"Error retrieving {what}: {msg}. The Garmin ECG service rejects "
+            "sessions that did not log in with MFA (errorType mfa_required). "
+            "Re-run `garmin-mcp-auth --force-reauth` and enter the MFA code."
+        )
+    if "404" in msg:
+        return f"Error retrieving {what}: {msg}. The account has no ECG feature."
+    return f"Error retrieving {what}: {msg}"
+
+
+
 def register_tools(app):
     """Register all health and wellness tools with the MCP server app"""
 
@@ -1791,5 +1827,52 @@ def register_tools(app):
             return json.dumps(curated, indent=2)
         except Exception as e:
             return f"Error retrieving recovery time remaining: {str(e)}"
+
+    @app.tool()
+    async def get_ecg_recordings(start_date: str, end_date: str | None = None) -> str:
+        """List ECG (electrocardiogram) recordings made on an ECG-capable watch
+
+        Returns ``content``: one entry per recording with ``detailId``,
+        ``startTimeLocal``, ``rhythmClassification`` (e.g. SINUS_NORMAL),
+        ``heartRateAverage``, ``rmssdHrv``, ``symptoms`` and ``deviceInfo``.
+        Use get_ecg_recording() with a ``detailId`` for the 30 s Lead I trace.
+
+        The Garmin ECG service only accepts sessions that logged in with MFA.
+        A token created before MFA was enabled is rejected; re-run
+        ``garmin-mcp-auth --force-reauth`` to fix that.
+
+        Args:
+            start_date: First day in YYYY-MM-DD format
+            end_date: Last day in YYYY-MM-DD format (defaults to today)
+        """
+        try:
+            data = garmin_client.get_ecg_list(start_date, end_date)
+            if not data:
+                return f"No ECG recordings found from {start_date}"
+            return json.dumps(_strip_ecg_waveform(data), indent=2)
+        except Exception as e:
+            return _ecg_error("ECG recordings", e)
+
+    @app.tool()
+    async def get_ecg_recording(ecg_id: str, include_waveform: bool = False) -> str:
+        """Get one ECG recording by id (from get_ecg_recordings)
+
+        By default long sample arrays (the raw waveform) are replaced by a
+        short summary so the response stays small; set include_waveform=True
+        to get every sample.
+
+        Args:
+            ecg_id: ``detailId`` as returned by get_ecg_recordings
+            include_waveform: Return the full raw waveform samples
+        """
+        try:
+            data = garmin_client.get_ecg(ecg_id)
+            if not data:
+                return f"No ECG recording found for id {ecg_id}"
+            if not include_waveform:
+                data = _strip_ecg_waveform(data)
+            return json.dumps(data, indent=2)
+        except Exception as e:
+            return _ecg_error(f"ECG recording {ecg_id}", e)
 
     return app
