@@ -1496,6 +1496,33 @@ def _speed_to_pace(speed_mps) -> Optional[str]:
     return f"{total_s // 60}:{total_s % 60:02d}"
 
 
+_MAX_PLAUSIBLE_HR_BPM = 230
+
+# Averaged target types. fitparse only names the custom/zone fields for the
+# plain type, so these arrive as custom_target_value_* and target_value.
+_FIT_AVERAGED_TARGETS = {
+    "power_3s": "power",
+    "power_10s": "power",
+    "power_30s": "power",
+    "power_lap": "power",
+    "speed_lap": "speed",
+    "heart_rate_lap": "heart_rate",
+}
+_FIT_TARGET_CADENCE = 3
+
+
+def _custom_target(message, kind: str, bound: str):
+    """Raw custom target for ``kind`` ('heart_rate', 'power' or 'speed')."""
+    value = _get_field(message, f"custom_target_{kind}_{bound}")
+    if value is None:
+        target_type = _get_field(message, "target_type")
+        if _FIT_AVERAGED_TARGETS.get(target_type) == kind:
+            value = _get_field(message, f"custom_target_value_{bound}")
+            if kind == "speed" and value is not None:
+                value = value / 1000  # unscaled mm/s
+    return value
+
+
 def _curate_workout_step(message) -> Dict[str, Any]:
     """Curate a FIT ``workout_step`` (planned step) into readable targets."""
     intensity = _get_field(message, "intensity")
@@ -1515,8 +1542,8 @@ def _curate_workout_step(message) -> Dict[str, Any]:
         "repeat_steps": _get_field(message, "repeat_steps"),
     }
 
-    low = _get_field(message, "custom_target_speed_low")
-    high = _get_field(message, "custom_target_speed_high")
+    low = _custom_target(message, "speed", "low")
+    high = _custom_target(message, "speed", "high")
     if low is not None or high is not None:
         step["target_speed_low_mps"] = low
         step["target_speed_high_mps"] = high
@@ -1524,26 +1551,37 @@ def _curate_workout_step(message) -> Dict[str, Any]:
         step["target_pace_slow_min_per_km"] = _speed_to_pace(low)
         step["target_pace_fast_min_per_km"] = _speed_to_pace(high)
 
-    # FIT encodes custom HR as %HRmax (0-100) or bpm + 100, and custom power
-    # as %FTP (0-1000) or watts + 1000.
-    for key, offset, unit_abs, unit_pct in (
-        ("heart_rate", 100, "bpm", "pct_hrmax"),
-        ("power", 1000, "w", "pct_ftp"),
+    # Garmin devices write custom HR and power targets into activity files as
+    # plain bpm / watts (e.g. 138-146 bpm, 186-190 W), not in the FIT profile's
+    # encoding (percentage, or absolute + 100 / + 1000). Only values too high
+    # to be a heart rate or a power target are taken as offset-encoded.
+    for kind, unit, max_plain, offset in (
+        ("heart_rate", "bpm", _MAX_PLAUSIBLE_HR_BPM, 100),
+        ("power", "w", 1000, 1000),
     ):
         for bound in ("low", "high"):
-            v = _get_field(message, f"custom_target_{key}_{bound}")
-            if not isinstance(v, (int, float)):
-                continue
-            if v > offset:
-                step[f"target_{key}_{bound}_{unit_abs}"] = v - offset
-            else:
-                step[f"target_{key}_{bound}_{unit_pct}"] = v
-    for bound in ("low", "high"):
+            v = _custom_target(message, kind, bound)
+            if isinstance(v, (int, float)) and v:  # 0 means "zone target"
+                step[f"target_{kind}_{bound}_{unit}"] = (
+                    v - offset if v > max_plain else v
+                )
+    # Cadence is the primary target, or the secondary one next to power or HR
+    # (workout_step fields 19/21/22; unnamed in fitparse, so read by number).
+    secondary_cadence = _get_field(message, 19) == _FIT_TARGET_CADENCE
+    for bound, field_num in (("low", 21), ("high", 22)):
         v = _get_field(message, f"custom_target_cadence_{bound}")
+        if v is None and secondary_cadence:
+            v = _get_field(message, field_num)
         if v is not None:
             step[f"target_cadence_{bound}"] = v
-    for name in ("target_hr_zone", "target_power_zone", "target_speed_zone"):
+    for name, kind in (
+        ("target_hr_zone", "heart_rate"),
+        ("target_power_zone", "power"),
+        ("target_speed_zone", "speed"),
+    ):
         v = _get_field(message, name)
+        if v is None and _FIT_AVERAGED_TARGETS.get(step["target_type"]) == kind:
+            v = _get_field(message, "target_value")
         if v:  # 0 means "custom range"
             step[name] = v
     return {k: v for k, v in step.items() if v is not None}
@@ -2200,8 +2238,8 @@ def register_tools(app):
           record fields 90/138/137/108 whose meaning is community-derived, not
           official; community_derived_fields_note repeats this in the output
         - workout: name of the planned workout followed and its steps with
-          duration and target ranges (speed also as min/km pace, custom HR as
-          bpm or %HRmax, power as W or %FTP); laps carry workout_step_index
+          duration and target ranges (speed also as min/km pace, custom HR in
+          bpm, power in W, cadence); laps carry workout_step_index
         - sensors: paired ANT+/BLE devices from device_info, and
           heart_rate_source ("external_hr_sensor" when a heart_rate sensor such
           as an HRM-Dual is paired, else "no_external_hr_sensor", i.e. wrist HR

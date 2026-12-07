@@ -2465,17 +2465,121 @@ async def test_get_activity_fit_data_fr970_workout_and_sensors(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "low, high",
+    [
+        (138, 146),  # run, activity 25307297765
+        (99, 132),  # MTB warmup, activity 25297406219
+    ],
+)
+async def test_get_activity_fit_data_workout_hr_targets_are_plain_bpm(
+    app_with_activity_analysis, mock_garmin_client, low, high
+):
+    """Raw values from Garmin activity files are bpm, with no +100 offset."""
+    messages = [
+        _make_mock_fit_message("workout_step", {
+            "message_index": 0,
+            "target_type": "heart_rate",
+            "custom_target_heart_rate_low": low,
+            "custom_target_heart_rate_high": high,
+        }),
+    ]
+    data = await _call_fit_data(app_with_activity_analysis, mock_garmin_client, messages)
+
+    step = data["workout"]["steps"][0]
+    assert step["target_heart_rate_low_bpm"] == low
+    assert step["target_heart_rate_high_bpm"] == high
+    assert "target_heart_rate_low_pct_hrmax" not in step
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fields, expected",
+    [
+        (  # Sweet Spot interval, activity 25288025283
+            {
+                "target_type": "power_lap",
+                "target_value": 0,
+                "custom_target_value_low": 186,
+                "custom_target_value_high": 190,
+                19: 3,
+                21: 90,
+                22: 93,
+            },
+            {
+                "target_power_low_w": 186,
+                "target_power_high_w": 190,
+                "target_cadence_low": 90,
+                "target_cadence_high": 93,
+            },
+        ),
+        (
+            {
+                "target_type": "power",
+                "target_power_zone": 0,
+                "custom_target_power_low": 186,
+                "custom_target_power_high": 190,
+            },
+            {"target_power_low_w": 186, "target_power_high_w": 190},
+        ),
+        (
+            {
+                "target_type": "power_3s",
+                "target_value": 4,
+                "custom_target_value_low": 0,
+                "custom_target_value_high": 0,
+            },
+            {"target_power_zone": 4},
+        ),
+        (
+            {
+                "target_type": "heart_rate_lap",
+                "custom_target_value_low": 138,
+                "custom_target_value_high": 146,
+            },
+            {"target_heart_rate_low_bpm": 138, "target_heart_rate_high_bpm": 146},
+        ),
+        (
+            {
+                "target_type": "speed_lap",
+                "custom_target_value_low": 2611,
+                "custom_target_value_high": 2972,
+            },
+            {
+                "target_speed_low_mps": 2.611,
+                "target_speed_high_mps": 2.972,
+                "target_pace_slow_min_per_km": "6:23",
+                "target_pace_fast_min_per_km": "5:36",
+            },
+        ),
+    ],
+)
+async def test_get_activity_fit_data_workout_step_targets(
+    app_with_activity_analysis, mock_garmin_client, fields, expected
+):
+    messages = [_make_mock_fit_message("workout_step", {"message_index": 0, **fields})]
+    data = await _call_fit_data(app_with_activity_analysis, mock_garmin_client, messages)
+
+    step = data["workout"]["steps"][0]
+    targets = {
+        k: v for k, v in step.items()
+        if k.startswith("target_") and k != "target_type"
+    }
+    assert targets == expected
+
+
+@pytest.mark.asyncio
 async def test_get_activity_fit_data_workout_hr_and_power_targets(
     app_with_activity_analysis, mock_garmin_client
 ):
-    """FIT custom HR/power targets: >100 / >1000 are absolute (offset)."""
+    """Offset-encoded values (HR > 230, power > 1000) are decoded."""
     messages = [
         _make_mock_fit_message("workout_step", {
             "message_index": 0,
             "custom_target_heart_rate_low": 240,
-            "custom_target_heart_rate_high": 80,
+            "custom_target_heart_rate_high": 250,
             "custom_target_power_low": 1250,
-            "custom_target_power_high": 95,
+            "custom_target_power_high": 1300,
         }),
         _make_mock_fit_message("device_info", {"source_type": "local"}),
     ]
@@ -2483,9 +2587,9 @@ async def test_get_activity_fit_data_workout_hr_and_power_targets(
 
     step = data["workout"]["steps"][0]
     assert step["target_heart_rate_low_bpm"] == 140
-    assert step["target_heart_rate_high_pct_hrmax"] == 80
+    assert step["target_heart_rate_high_bpm"] == 150
     assert step["target_power_low_w"] == 250
-    assert step["target_power_high_pct_ftp"] == 95
+    assert step["target_power_high_w"] == 300
     assert data["sensors"] == []
     assert data["heart_rate_source"] == "no_external_hr_sensor"
 
