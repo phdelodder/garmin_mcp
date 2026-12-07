@@ -288,6 +288,10 @@
       "description": "Get the latest cycling Functional Threshold Power (FTP) data."
     },
     {
+      "name": "get_cycling_vo2max",
+      "description": "Get measured cycling VO2 max values over a date range."
+    },
+    {
       "name": "get_daily_steps",
       "description": "Get steps data for a date range"
     },
@@ -590,6 +594,10 @@
     {
       "name": "get_weekly_stress",
       "description": "Get weekly stress data aggregates"
+    },
+    {
+      "name": "get_weekly_training_status",
+      "description": "Get Training Status history over a date range in one call."
     },
     {
       "name": "get_weigh_ins",

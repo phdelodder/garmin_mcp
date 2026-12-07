@@ -32,6 +32,98 @@ def _as_dict(value: Any) -> Dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _curate_acclimation(acc: Any) -> Dict[str, Any]:
+    """Map Garmin's heatAltitudeAcclimation section to response keys."""
+    acc = _as_dict(acc)
+    result: Dict[str, Any] = {}
+    for out_key, in_key in (
+        ("heat_acclimation_percent", "heatAcclimationPercentage"),
+        ("previous_heat_acclimation_percent", "previousHeatAcclimationPercentage"),
+        ("heat_trend", "heatTrend"),
+        ("heat_acclimation_date", "heatAcclimationDate"),
+        ("previous_heat_acclimation_date", "previousHeatAcclimationDate"),
+        ("altitude_acclimation_meters", "altitudeAcclimation"),
+        ("previous_altitude_acclimation_meters", "previousAltitudeAcclimation"),
+        ("altitude_trend", "altitudeTrend"),
+        ("current_altitude_meters", "currentAltitude"),
+    ):
+        value = acc.get(in_key)
+        if value is not None:
+            result[out_key] = value
+    return result
+
+
+def _date_range_error(start_date: str, end_date: str, max_days: int) -> Optional[str]:
+    """Return a message when a date range is malformed, reversed, or too long."""
+    try:
+        start = datetime.date.fromisoformat(start_date)
+        end = datetime.date.fromisoformat(end_date)
+    except ValueError as e:
+        return f"Invalid date format: {e}. Use YYYY-MM-DD."
+    days = (end - start).days + 1
+    if days > max_days:
+        return f"Date range too large ({days} days). Maximum is {max_days} days."
+    if days < 1:
+        return "end_date must be on or after start_date."
+    return None
+
+
+def _weekly_status_records(payload: Any) -> List[Dict[str, Any]]:
+    """Flatten the device-keyed training status history to one record per date.
+
+    Despite the endpoint's name, ``reportData`` holds daily records, grouped by
+    device. When two devices report the same date, Garmin's primary training
+    device wins, then the newest record.
+    """
+    payload = _as_dict(payload)
+    names = {
+        _device_id(device.get("deviceId")): device.get("deviceName")
+        for device in payload.get("recordedDevices") or []
+        if isinstance(device, dict)
+    }
+
+    def rank(record: Dict[str, Any]) -> Tuple[bool, float]:
+        return (
+            record.get("primaryTrainingDevice") is True,
+            record.get("timestamp") or 0,
+        )
+
+    by_date: Dict[str, Dict[str, Any]] = {}
+    for key, records in _as_dict(payload.get("reportData")).items():
+        for record in records if isinstance(records, list) else []:
+            record = _as_dict(record)
+            date = record.get("calendarDate")
+            if not date:
+                continue
+            record = {**record, "deviceName": names.get(_device_id(key))}
+            if date not in by_date or rank(record) > rank(by_date[date]):
+                by_date[date] = record
+    return [by_date[date] for date in sorted(by_date)]
+
+
+def _curate_status_record(record: Dict[str, Any]) -> Dict[str, Any]:
+    """Compact one daily record of the training status history."""
+    load = _as_dict(record.get("acuteTrainingLoadDTO"))
+    entry = {
+        "date": record.get("calendarDate"),
+        "device_name": record.get("deviceName"),
+        "training_status": record.get("trainingStatus"),
+        "training_status_feedback": record.get("trainingStatusFeedbackPhrase"),
+        "training_paused": record.get("trainingPaused"),
+        "sport": record.get("sport"),
+        "fitness_trend": record.get("fitnessTrend"),
+        "fitness_trend_sport": record.get("fitnessTrendSport"),
+        "acute_load": load.get("dailyTrainingLoadAcute"),
+        "chronic_load": load.get("dailyTrainingLoadChronic"),
+        "load_ratio": load.get("dailyAcuteChronicWorkloadRatio"),
+        "acwr_status": load.get("acwrStatus"),
+        "acwr_status_feedback": load.get("acwrStatusFeedback"),
+        "optimal_chronic_load_min": load.get("minTrainingLoadChronic"),
+        "optimal_chronic_load_max": load.get("maxTrainingLoadChronic"),
+    }
+    return {k: v for k, v in entry.items() if v is not None}
+
+
 def _device_id(value: Any) -> Optional[str]:
     """Normalize Garmin device IDs for comparing map keys with device records."""
     return str(value) if value is not None else None
@@ -958,7 +1050,11 @@ def register_tools(app):
         """Get training status with curated metrics
 
         Returns comprehensive training status including load, VO2 max, recovery,
-        and training readiness indicators.
+        and training readiness indicators. since_date is Garmin's own start date for
+        the current status and can differ from the first day that status appears
+        in get_weekly_training_status. vo2_max_date and cycling_vo2_max_date are the days of the last
+        measurement, which can be older than the requested date. For history over
+        a range, use get_weekly_training_status.
 
         Args:
             date: Date in YYYY-MM-DD format
@@ -1025,13 +1121,23 @@ def register_tools(app):
                 "training_status_feedback": device_data.get(
                     "trainingStatusFeedbackPhrase"
                 ),
+                "since_date": device_data.get("sinceDate"),
+                "training_paused": device_data.get("trainingPaused"),
                 "sport": device_data.get("sport"),
                 "fitness_trend": device_data.get("fitnessTrend"),
+                "fitness_trend_sport": device_data.get("fitnessTrendSport"),
                 # VO2 Max
                 "vo2_max": vo2_data.get("vo2MaxValue"),
                 "vo2_max_precise": vo2_data.get("vo2MaxPreciseValue"),
+                "vo2_max_date": vo2_data.get("calendarDate"),
                 "cycling_vo2_max": cycling_vo2_data.get("vo2MaxValue"),
                 "cycling_vo2_max_precise": cycling_vo2_data.get("vo2MaxPreciseValue"),
+                "cycling_vo2_max_date": cycling_vo2_data.get("calendarDate"),
+                # Heat and altitude acclimation (None when Garmin has no data)
+                "acclimation": _curate_acclimation(
+                    most_recent_vo2.get("heatAltitudeAcclimation")
+                )
+                or None,
                 # Monthly training load
                 "monthly_load_aerobic_low": load_data.get("monthlyLoadAerobicLow"),
                 "monthly_load_aerobic_high": load_data.get("monthlyLoadAerobicHigh"),
@@ -1049,6 +1155,7 @@ def register_tools(app):
                         "load_ratio": acwr_data.get("dailyAcuteChronicWorkloadRatio"),
                         "acwr_status": acwr_data.get("acwrStatus"),
                         "acwr_percent": acwr_data.get("acwrPercent"),
+                        "acwr_status_feedback": acwr_data.get("acwrStatusFeedback"),
                         "optimal_chronic_load_min": acwr_data.get("minTrainingLoadChronic"),
                         "optimal_chronic_load_max": acwr_data.get("maxTrainingLoadChronic"),
                     }
@@ -1078,6 +1185,132 @@ def register_tools(app):
             return json.dumps(curated, indent=2)
         except Exception as e:
             return f"Error retrieving training status data: {str(e)}"
+
+    @app.tool()
+    async def get_weekly_training_status(
+        start_date: str,
+        end_date: str,
+        granularity: Literal["weekly", "daily"] = "weekly",
+    ) -> str:
+        """Get Training Status history over a date range in one call.
+
+        Use this to answer when and why the status changed (for example to
+        Unproductive) instead of calling get_training_status day by day.
+
+        status_changes lists every date where Garmin's status code changed. It is
+        computed from all daily records, whatever the granularity. Its first item
+        is the status at the start of the range, which may have begun earlier.
+
+        history holds the last record of each ISO week ("weekly", default) or
+        every day ("daily", maximum 92 days). Maximum range: 366 days.
+
+        Args:
+            start_date: Start date in YYYY-MM-DD format
+            end_date: End date in YYYY-MM-DD format
+            granularity: "weekly" or "daily"
+        """
+        error = _date_range_error(
+            start_date, end_date, 92 if granularity == "daily" else 366
+        )
+        if error:
+            return error
+        try:
+            records = _weekly_status_records(
+                garmin_client.get_weekly_training_status(start_date, end_date)
+            )
+        except Exception as e:
+            return f"Error retrieving training status history: {str(e)}"
+        if not records:
+            return (
+                f"No training status history found between {start_date} and {end_date}."
+            )
+
+        status_changes = []
+        previous = None
+        for record in records:
+            status = record.get("trainingStatus")
+            if status is None or status == previous:
+                continue
+            previous = status
+            entry = _curate_status_record(record)
+            status_changes.append(
+                {
+                    k: entry[k]
+                    for k in ("date", "training_status", "training_status_feedback")
+                    if k in entry
+                }
+            )
+
+        if granularity == "weekly":
+            by_week = {
+                datetime.date.fromisoformat(r["calendarDate"]).isocalendar()[:2]: r
+                for r in records
+            }
+            history = list(by_week.values())
+        else:
+            history = records
+
+        return json.dumps(
+            {
+                "start_date": start_date,
+                "end_date": end_date,
+                "granularity": granularity,
+                "status_changes": status_changes,
+                "history": [_curate_status_record(r) for r in history],
+            },
+            indent=2,
+        )
+
+    @app.tool()
+    async def get_cycling_vo2max(start_date: str, end_date: str) -> str:
+        """Get measured cycling VO2 max values over a date range.
+
+        Returns only the days on which Garmin recorded a cycling VO2 max, with
+        no carry-forward, so gaps between measurements stay visible. Use
+        get_vo2max_trend for a filled daily series. Maximum range: 366 days.
+
+        Args:
+            start_date: Start date in YYYY-MM-DD format
+            end_date: End date in YYYY-MM-DD format
+        """
+        error = _date_range_error(start_date, end_date, 366)
+        if error:
+            return error
+        try:
+            data = garmin_client.get_max_metrics_range(
+                start_date, end_date, sport="cycling"
+            )
+        except Exception as e:
+            return f"Error retrieving cycling VO2 max data: {str(e)}"
+
+        measurements = []
+        for item in data if isinstance(data, list) else []:
+            cycling = _as_dict(_as_dict(item).get("cycling"))
+            entry = {
+                "date": cycling.get("calendarDate"),
+                "vo2_max": cycling.get("vo2MaxValue"),
+                "vo2_max_precise": cycling.get("vo2MaxPreciseValue"),
+            }
+            if entry["date"] and (
+                entry["vo2_max"] is not None or entry["vo2_max_precise"] is not None
+            ):
+                measurements.append({k: v for k, v in entry.items() if v is not None})
+        if not measurements:
+            return (
+                f"No cycling VO2 max measurements found between {start_date} "
+                f"and {end_date}."
+            )
+        measurements.sort(key=lambda entry: entry["date"])
+
+        return json.dumps(
+            {
+                "start_date": start_date,
+                "end_date": end_date,
+                "measurement_count": len(measurements),
+                "measurements": measurements,
+            },
+            indent=2,
+        )
 
     @app.tool()
     async def get_cycling_ftp() -> str:
@@ -2033,22 +2266,10 @@ def register_tools(app):
                 "after outdoor activities in heat or at altitude."
             )
 
-        result: Dict[str, Any] = {"date": acc.get("calendarDate", date)}
-
-        for out_key, in_key in (
-            ("heat_acclimation_percent", "heatAcclimationPercentage"),
-            ("previous_heat_acclimation_percent", "previousHeatAcclimationPercentage"),
-            ("heat_trend", "heatTrend"),
-            ("heat_acclimation_date", "heatAcclimationDate"),
-            ("previous_heat_acclimation_date", "previousHeatAcclimationDate"),
-            ("altitude_acclimation_meters", "altitudeAcclimation"),
-            ("previous_altitude_acclimation_meters", "previousAltitudeAcclimation"),
-            ("altitude_trend", "altitudeTrend"),
-            ("current_altitude_meters", "currentAltitude"),
-        ):
-            value = acc.get(in_key)
-            if value is not None:
-                result[out_key] = value
+        result: Dict[str, Any] = {
+            "date": acc.get("calendarDate", date),
+            **_curate_acclimation(acc),
+        }
 
         heat = result.get("heat_acclimation_percent")
         prev = result.get("previous_heat_acclimation_percent")

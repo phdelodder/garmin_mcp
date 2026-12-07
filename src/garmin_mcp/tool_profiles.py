@@ -178,6 +178,7 @@ TRAINING_TOOLS = CORE_TOOLS | frozenset(
         # training
         "get_acclimation",
         "get_cycling_ftp",
+        "get_cycling_vo2max",
         "get_endurance_score",
         "get_fitnessage_data",
         "get_hill_score",
@@ -193,6 +194,7 @@ TRAINING_TOOLS = CORE_TOOLS | frozenset(
         "get_training_load_trend",
         "get_training_status",
         "get_vo2max_trend",
+        "get_weekly_training_status",
         "request_reload",
         # challenges: records, predictions, goals, badges
         "get_adhoc_challenges",

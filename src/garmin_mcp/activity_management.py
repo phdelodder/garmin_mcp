@@ -169,6 +169,11 @@ def _build_exercise_sets(sets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
+def _round1(value):
+    """Round Garmin's float32 noise (3.599999904...) to one decimal."""
+    return round(value, 1) if isinstance(value, float) else value
+
+
 def register_tools(app):
     """Register all activity management tools with the MCP server app"""
 
@@ -205,6 +210,10 @@ def register_tools(app):
           - field absent    — API returned no eventType for this activity; not
                               observed in practice in any activity back to 2012
                               (oldest activities sampled on this account)
+
+        Where Garmin recorded them, activities also include vo2_max, power
+        (average, normalized, best 20 minutes), min/max temperature in Celsius,
+        aerobic/anaerobic training effect and activity_training_load.
 
         Args:
             start_date: Start date in YYYY-MM-DD format
@@ -274,6 +283,16 @@ def register_tools(app):
                     "steps": a.get('steps'),
                     "elevation_gain_meters": a.get('elevationGain'),
                     "elevation_loss_meters": a.get('elevationLoss'),
+                    "vo2_max": a.get('vO2MaxValue'),
+                    "avg_power_watts": a.get('avgPower'),
+                    "normalized_power_watts": a.get('normPower'),
+                    "max_20min_power_watts": a.get('max20MinPower'),
+                    "min_temperature_c": a.get('minTemperature'),
+                    "max_temperature_c": a.get('maxTemperature'),
+                    "aerobic_training_effect": _round1(a.get('aerobicTrainingEffect')),
+                    "anaerobic_training_effect": _round1(a.get('anaerobicTrainingEffect')),
+                    "training_effect_label": a.get('trainingEffectLabel'),
+                    "activity_training_load": _round1(a.get('activityTrainingLoad')),
                 }
                 # Remove None values
                 activity = {k: v for k, v in activity.items() if v is not None}
