@@ -23,7 +23,7 @@ These files are your source of truth for:
 
 ### Library Version
 
-Currently using: `garminconnect==0.3.21` (see [pyproject.toml](pyproject.toml))
+Currently using: `garminconnect==0.3.22` (see [pyproject.toml](pyproject.toml))
 
 ### Important Note
 

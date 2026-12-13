@@ -464,3 +464,152 @@ async def test_get_calendar_events_error_is_caught(
     )
 
     assert "Error retrieving calendar events" in _result_text(result)
+
+
+# --- create / update / delete ---------------------------------------------
+
+def _stored(**overrides):
+    """A calendar event as Garmin returns it after create/read."""
+    event = {
+        "id": 555,
+        "eventName": "Roadrunners weekendrit",
+        "date": "2026-12-19",
+        "url": None,
+        "note": None,
+        "location": None,
+        "locationStartPoint": None,
+        "eventType": "cycling",
+        "eventTimeLocal": {"startTimeHhMm": "09:00", "timeZoneId": "Europe/Paris"},
+        "eventPrivacy": {"label": "PRIVATE", "isShareable": False, "isDiscoverable": False},
+        "eventOrganizer": True,
+        "race": False,
+        "subscribed": None,
+    }
+    event.update(overrides)
+    return event
+
+
+@pytest.mark.asyncio
+async def test_create_calendar_event_success(app_with_calendar_events, mock_garmin_client):
+    mock_garmin_client.create_calendar_event.return_value = _stored()
+    result = await app_with_calendar_events.call_tool(
+        "create_calendar_event",
+        {"name": " Roadrunners weekendrit ", "date": "2026-12-19", "start_time": "09:00",
+         "location": "Leuven", "note": "n"},
+    )
+    out = json.loads(_result_text(result))
+    assert out["status"] == "success"
+    assert out["event"]["id"] == 555
+    assert out["event"]["privacy"] == "PRIVATE"
+    payload = mock_garmin_client.create_calendar_event.call_args[0][0]
+    assert payload == {
+        "eventName": "Roadrunners weekendrit",
+        "date": "2026-12-19",
+        "eventType": "cycling",
+        "race": False,
+        "eventTimeLocal": {"startTimeHhMm": "09:00", "timeZoneId": "Europe/Brussels"},
+        "location": "Leuven",
+        "note": "n",
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"name": "x", "date": "19-12-2026"},
+        {"name": "x", "date": "2026-12-19", "event_type": "bogus"},
+        {"name": "x", "date": "2026-12-19", "start_time": "9am"},
+        {"name": "x", "date": "2026-12-19", "time_zone": "Brussels"},
+        {"name": "x", "date": "2026-12-19", "url": "javascript:alert(1)"},
+        {"name": "  ", "date": "2026-12-19"},
+    ],
+)
+async def test_create_calendar_event_validation(app_with_calendar_events, mock_garmin_client, args):
+    mock_garmin_client.create_calendar_event.reset_mock()
+    result = await app_with_calendar_events.call_tool("create_calendar_event", args)
+    assert "Error" not in _result_text(result)
+    mock_garmin_client.create_calendar_event.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_create_calendar_event_exception(app_with_calendar_events, mock_garmin_client):
+    mock_garmin_client.create_calendar_event.side_effect = Exception("API Error")
+    result = await app_with_calendar_events.call_tool(
+        "create_calendar_event", {"name": "x", "date": "2026-12-19"}
+    )
+    assert "Error" in _result_text(result)
+
+
+@pytest.mark.asyncio
+async def test_update_calendar_event_changes_only_given_fields(
+    app_with_calendar_events, mock_garmin_client
+):
+    mock_garmin_client.get_calendar_event.return_value = _stored(note="old")
+    result = await app_with_calendar_events.call_tool(
+        "update_calendar_event",
+        {"event_id": 555, "name": "Nieuw", "start_time": "10:30", "location": ""},
+    )
+    assert json.loads(_result_text(result))["status"] == "success"
+    event_id, sent = mock_garmin_client.update_calendar_event.call_args[0]
+    assert event_id == 555
+    assert sent["eventName"] == "Nieuw"
+    assert sent["note"] == "old"
+    assert sent["date"] == "2026-12-19"
+    assert sent["location"] is None
+    assert sent["eventTimeLocal"] == {"startTimeHhMm": "10:30", "timeZoneId": "Europe/Paris"}
+
+
+@pytest.mark.asyncio
+async def test_update_calendar_event_validation(app_with_calendar_events, mock_garmin_client):
+    mock_garmin_client.update_calendar_event.reset_mock()
+    r = await app_with_calendar_events.call_tool("update_calendar_event", {"event_id": 1})
+    assert "Nothing to update" in _result_text(r)
+    r = await app_with_calendar_events.call_tool(
+        "update_calendar_event", {"event_id": 1, "event_type": "bogus"}
+    )
+    assert "Invalid event_type" in _result_text(r)
+    mock_garmin_client.update_calendar_event.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_update_calendar_event_exception(app_with_calendar_events, mock_garmin_client):
+    mock_garmin_client.get_calendar_event.side_effect = Exception("API Error")
+    result = await app_with_calendar_events.call_tool(
+        "update_calendar_event", {"event_id": 1, "name": "x"}
+    )
+    assert "Error" in _result_text(result)
+    mock_garmin_client.get_calendar_event.side_effect = None
+
+
+@pytest.mark.asyncio
+async def test_delete_calendar_event_needs_confirmation(
+    app_with_calendar_events, mock_garmin_client
+):
+    mock_garmin_client.get_calendar_event.return_value = _stored()
+    mock_garmin_client.delete_calendar_event.reset_mock()
+    result = await app_with_calendar_events.call_tool("delete_calendar_event", {"event_id": 555})
+    out = json.loads(_result_text(result))
+    assert out["status"] == "needs_confirmation"
+    assert out["event"]["name"] == "Roadrunners weekendrit"
+    mock_garmin_client.delete_calendar_event.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_delete_calendar_event_confirmed(app_with_calendar_events, mock_garmin_client):
+    mock_garmin_client.get_calendar_event.return_value = _stored()
+    result = await app_with_calendar_events.call_tool(
+        "delete_calendar_event", {"event_id": 555, "confirm": True}
+    )
+    assert json.loads(_result_text(result))["status"] == "success"
+    mock_garmin_client.delete_calendar_event.assert_called_once_with(555)
+
+
+@pytest.mark.asyncio
+async def test_delete_calendar_event_exception(app_with_calendar_events, mock_garmin_client):
+    mock_garmin_client.get_calendar_event.side_effect = Exception("API Error")
+    result = await app_with_calendar_events.call_tool(
+        "delete_calendar_event", {"event_id": 555, "confirm": True}
+    )
+    assert "Error" in _result_text(result)
+    mock_garmin_client.get_calendar_event.side_effect = None

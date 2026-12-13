@@ -27,6 +27,25 @@ _DISTANCE_UNIT_TO_METERS = {
 }
 
 
+# eventType values for user-created events. cycling and mountain_biking were
+# seen on real events; the others follow Garmin Connect's event picker and are
+# unverified (Garmin answers an unknown eventType with an HTTP 500, no side
+# effect). A fixed set keeps free-form strings away from the API.
+EVENT_TYPES = (
+    "cycling",
+    "mountain_biking",
+    "running",
+    "trail_running",
+    "swimming",
+    "hiking",
+    "walking",
+    "triathlon",
+)
+DEFAULT_TIME_ZONE = "Europe/Brussels"
+_TIME_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+_ZONE_RE = re.compile(r"^[A-Za-z_]+(/[A-Za-z0-9_+-]+){1,2}$")
+
+
 def configure(client):
     """Configure the module with the Garmin client instance"""
     global garmin_client
@@ -37,6 +56,43 @@ def _validate_date(value: str, field: str = "date") -> date:
     if not _DATE_RE.match(value):
         raise ValueError(f"Invalid {field} '{value}': expected YYYY-MM-DD")
     return date.fromisoformat(value)
+
+
+def _validate_event_fields(
+    event_type=None, start_time=None, time_zone=None, url=None
+) -> None:
+    if event_type is not None and event_type not in EVENT_TYPES:
+        raise ValueError(
+            f"Invalid event_type '{event_type}': choose one of {', '.join(EVENT_TYPES)}"
+        )
+    if start_time is not None and not _TIME_RE.match(start_time):
+        raise ValueError(f"Invalid start_time '{start_time}': expected HH:MM (24h)")
+    if time_zone is not None and not _ZONE_RE.match(time_zone):
+        raise ValueError(
+            f"Invalid time_zone '{time_zone}': expected an IANA name like Europe/Brussels"
+        )
+    if url is not None and url != "" and not url.startswith(("http://", "https://")):
+        raise ValueError("Invalid url: must start with http:// or https://")
+
+
+def _event_summary(event: Dict[str, Any]) -> Dict[str, Any]:
+    """Compact view of a raw calendar-service event (as create/read return it)."""
+    event_time = _as_dict(event.get("eventTimeLocal"))
+    return {
+        "id": event.get("id"),
+        "name": event.get("eventName"),
+        "date": event.get("date"),
+        "event_type": event.get("eventType"),
+        "start_time_local": event_time.get("startTimeHhMm"),
+        "time_zone": event_time.get("timeZoneId"),
+        "location": _clean_str(event.get("location")),
+        "url": event.get("url"),
+        "note": _clean_str(event.get("note")),
+        "privacy": _as_dict(event.get("eventPrivacy")).get("label"),
+        "is_race": bool(event.get("race")),
+        "created_by_user": bool(event.get("eventOrganizer")),
+        "subscribed": bool(event.get("subscribed")),
+    }
 
 
 def _month_range(start: date, end: date):
@@ -125,6 +181,7 @@ def _curate_event(
     """Curate one raw calendar event into a compact shape."""
     event_time = _as_dict(item.get("eventTimeLocal"))
     return {
+        "id": item.get("id"),
         "title": item.get("title"),
         "date": item.get("date"),
         "is_race": bool(item.get("isRace")),
@@ -203,5 +260,202 @@ def register_tools(app):
             return str(e)
         except Exception as e:
             return f"Error retrieving calendar events: {str(e)}"
+
+    @app.tool()
+    async def create_calendar_event(
+        name: str,
+        date: str,
+        event_type: str = "cycling",
+        start_time: Optional[str] = None,
+        time_zone: str = DEFAULT_TIME_ZONE,
+        location: Optional[str] = None,
+        url: Optional[str] = None,
+        note: Optional[str] = None,
+    ) -> str:
+        """Create an event on the Garmin Connect calendar (e.g. a group ride)
+
+        Creates a private custom event: Garmin sets privacy to PRIVATE, so it
+        is not shared or discoverable. It shows in the calendar and
+        get_calendar_events. Returns the new event id; use it with
+        update_calendar_event / delete_calendar_event.
+
+        Note: Garmin may rewrite the time zone to an equivalent one it knows
+        (Europe/Brussels is stored as Europe/Paris). The returned time_zone is
+        what Garmin saved.
+
+        Args:
+            name: Event title
+            date: Event date in YYYY-MM-DD format
+            event_type: One of cycling, mountain_biking, running, trail_running,
+                swimming, hiking, walking, triathlon. Default cycling.
+                (cycling and mountain_biking are verified; others unverified.)
+            start_time: Optional local start time, HH:MM (24h)
+            time_zone: IANA time zone for start_time, default Europe/Brussels
+            location: Optional address / place text
+            url: Optional http(s) link
+            note: Optional free-text note
+        """
+        try:
+            if not _clean_str(name):
+                return "name must not be empty."
+            _validate_date(date)
+            _validate_event_fields(event_type, start_time, time_zone, url)
+            payload: Dict[str, Any] = {
+                "eventName": name.strip(),
+                "date": date,
+                "eventType": event_type,
+                "race": False,
+            }
+            if start_time:
+                payload["eventTimeLocal"] = {
+                    "startTimeHhMm": start_time,
+                    "timeZoneId": time_zone,
+                }
+            if location:
+                payload["location"] = location
+            if url:
+                payload["url"] = url
+            if note:
+                payload["note"] = note
+            created = garmin_client.create_calendar_event(payload)
+            if not isinstance(created, dict) or created.get("id") is None:
+                return f"Garmin returned an unexpected response: {created!r}"
+            return json.dumps(
+                {"status": "success", "event": _event_summary(created)},
+                indent=2,
+                ensure_ascii=False,
+            )
+        except ValueError as e:
+            return str(e)
+        except Exception as e:
+            return f"Error creating calendar event: {str(e)}"
+
+    @app.tool()
+    async def update_calendar_event(
+        event_id: int,
+        name: Optional[str] = None,
+        date: Optional[str] = None,
+        event_type: Optional[str] = None,
+        start_time: Optional[str] = None,
+        time_zone: Optional[str] = None,
+        location: Optional[str] = None,
+        url: Optional[str] = None,
+        note: Optional[str] = None,
+    ) -> str:
+        """Change fields of an existing Garmin Connect calendar event
+
+        Only the fields you pass are changed; the rest of the event is kept.
+        Pass an empty string for location, url or note to clear it. Get the
+        event_id from create_calendar_event or from get_calendar_events
+        (events there carry an id). Intended for events you created.
+
+        Args:
+            event_id: ID of the event
+            name: New title
+            date: New date, YYYY-MM-DD
+            event_type: One of cycling, mountain_biking, running, trail_running,
+                swimming, hiking, walking, triathlon
+            start_time: New local start time, HH:MM (24h)
+            time_zone: IANA time zone for start_time (default: keep existing,
+                or Europe/Brussels when the event had no start time)
+            location: New location text ("" clears)
+            url: New http(s) link ("" clears)
+            note: New note ("" clears)
+        """
+        try:
+            changes = {
+                "name": name, "date": date, "event_type": event_type,
+                "start_time": start_time, "time_zone": time_zone,
+                "location": location, "url": url, "note": note,
+            }
+            if all(v is None for v in changes.values()):
+                return "Nothing to update: pass at least one field to change."
+            if name is not None and not _clean_str(name):
+                return "name must not be empty."
+            if date is not None:
+                _validate_date(date)
+            _validate_event_fields(event_type, start_time, time_zone, url)
+
+            event = _as_dict(garmin_client.get_calendar_event(event_id))
+            if not event:
+                return f"No calendar event found with id {event_id}."
+
+            if name is not None:
+                event["eventName"] = name.strip()
+            if date is not None:
+                event["date"] = date
+            if event_type is not None:
+                event["eventType"] = event_type
+            if start_time is not None or time_zone is not None:
+                current = _as_dict(event.get("eventTimeLocal"))
+                hhmm = start_time or current.get("startTimeHhMm")
+                if not hhmm:
+                    return "time_zone needs a start_time (the event has none)."
+                event["eventTimeLocal"] = {
+                    "startTimeHhMm": hhmm,
+                    "timeZoneId": time_zone or current.get("timeZoneId") or DEFAULT_TIME_ZONE,
+                }
+            for key, value in (("location", location), ("url", url), ("note", note)):
+                if value is not None:
+                    event[key] = value if value != "" else None
+            if location is not None:
+                event["locationStartPoint"] = None  # stale once the text changes
+
+            garmin_client.update_calendar_event(event_id, event)
+            updated = _as_dict(garmin_client.get_calendar_event(event_id))
+            return json.dumps(
+                {"status": "success", "event": _event_summary(updated)},
+                indent=2,
+                ensure_ascii=False,
+            )
+        except ValueError as e:
+            return str(e)
+        except Exception as e:
+            return f"Error updating calendar event: {str(e)}"
+
+    @app.tool()
+    async def delete_calendar_event(event_id: int, confirm: bool = False) -> str:
+        """Delete an event from the Garmin Connect calendar
+
+        Removes the event from your calendar; this cannot be undone. Call once
+        with confirm=false (the default) to preview the event, then call again
+        with confirm=true to delete it. For a subscribed race (not created by
+        you) this unsubscribes you from it. Workouts and activities are not
+        touched.
+
+        Args:
+            event_id: ID of the event (from create_calendar_event)
+            confirm: Must be true to actually delete. Default false returns a preview.
+        """
+        try:
+            event = _as_dict(garmin_client.get_calendar_event(event_id))
+            if not event:
+                return f"No calendar event found with id {event_id}."
+            summary = _event_summary(event)
+            if not confirm:
+                return json.dumps(
+                    {
+                        "status": "needs_confirmation",
+                        "event": summary,
+                        "message": (
+                            "This removes the event from Garmin Connect and cannot "
+                            "be undone. Call again with confirm=true to proceed."
+                        ),
+                    },
+                    indent=2,
+                    ensure_ascii=False,
+                )
+            garmin_client.delete_calendar_event(event_id)
+            return json.dumps(
+                {
+                    "status": "success",
+                    "event": summary,
+                    "message": f"Event {event_id} deleted",
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        except Exception as e:
+            return f"Error deleting calendar event: {str(e)}"
 
     return app

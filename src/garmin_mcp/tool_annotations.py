@@ -19,6 +19,7 @@ ADDITIVE_TOOLS = frozenset(
         "add_hydration_data",
         "add_weigh_in",
         "add_weigh_in_with_timestamps",
+        "create_calendar_event",
         "create_custom_food",
         "create_manual_activity",
         "create_run_interval_workout",
@@ -51,6 +52,7 @@ DESTRUCTIVE_TOOLS = frozenset(
         "delete_activity",
         "delete_course",
         "delete_custom_food",
+        "delete_calendar_event",
         "delete_food_log",
         "delete_weigh_ins",
         "delete_workout",
@@ -71,6 +73,7 @@ DESTRUCTIVE_TOOLS = frozenset(
         "set_perceived_effort",
         "unschedule_workout",
         "unschedule_workouts",
+        "update_calendar_event",
         "update_custom_food",
     }
 )

@@ -92,6 +92,10 @@
       "description": "Get total count of activities in the user's Garmin account"
     },
     {
+      "name": "create_calendar_event",
+      "description": "Create an event on the Garmin Connect calendar (e.g. a group ride)"
+    },
+    {
       "name": "create_custom_food",
       "description": "Create a custom food in the user's Garmin nutrition library"
     },
@@ -122,6 +126,10 @@
     {
       "name": "delete_activity",
       "description": "Permanently delete an activity from Garmin Connect."
+    },
+    {
+      "name": "delete_calendar_event",
+      "description": "Delete an event from the Garmin Connect calendar"
     },
     {
       "name": "delete_course",
@@ -702,6 +710,10 @@
     {
       "name": "unschedule_workouts",
       "description": "Remove multiple scheduled workouts from the Garmin Connect calendar"
+    },
+    {
+      "name": "update_calendar_event",
+      "description": "Change fields of an existing Garmin Connect calendar event"
     },
     {
       "name": "update_custom_food",
