@@ -212,6 +212,10 @@
       "description": "Get heart rate data in different time zones for an activity"
     },
     {
+      "name": "get_activity_power_curve",
+      "description": "Get the peak average power per duration of one activity."
+    },
+    {
       "name": "get_activity_power_in_timezones",
       "description": "Get power distribution across training zones for an activity."
     },
@@ -238,6 +242,10 @@
     {
       "name": "get_activity_weather",
       "description": "Get weather data for an activity."
+    },
+    {
+      "name": "get_activity_workout",
+      "description": "Get the planned workout an activity was recorded from."
     },
     {
       "name": "get_adhoc_challenges",
@@ -296,6 +304,10 @@
       "description": "Search or list user's custom foods"
     },
     {
+      "name": "get_cycling_ability",
+      "description": "Get Garmin's Cycling Ability profile: rider type and strengths."
+    },
+    {
       "name": "get_cycling_ftp",
       "description": "Get the latest cycling Functional Threshold Power (FTP) data."
     },
@@ -352,12 +364,20 @@
       "description": "Estimate a composition-derived TDEE from logged intake, Garmin's"
     },
     {
+      "name": "get_fastest_splits",
+      "description": "Get the fastest times per distance (meters, seconds) in a period."
+    },
+    {
       "name": "get_fitnessage_data",
       "description": "Get fitness age data"
     },
     {
       "name": "get_floors",
       "description": "Get floors climbed data"
+    },
+    {
+      "name": "get_ftp_history",
+      "description": "Get how functional threshold power (FTP, watts) changed over a period."
     },
     {
       "name": "get_full_name",
@@ -376,6 +396,10 @@
       "description": "Get Garmin Connect goals (active, future, or past)."
     },
     {
+      "name": "get_health_status",
+      "description": "Get overnight metrics compared with the personal baseline."
+    },
+    {
       "name": "get_heart_rate_zones",
       "description": "Get the user's saved heart-rate training-zone configuration."
     },
@@ -388,12 +412,20 @@
       "description": "Get heart rate summary with essential metrics (lightweight version)"
     },
     {
+      "name": "get_heat_altitude_acclimation_history",
+      "description": "Get heat and altitude acclimation over a period."
+    },
+    {
       "name": "get_hill_score",
       "description": "Get hill score data between dates"
     },
     {
       "name": "get_hrv_data",
       "description": "Get Heart Rate Variability (HRV) data"
+    },
+    {
+      "name": "get_hrv_range",
+      "description": "Get nightly HRV summaries over a long period in one call."
     },
     {
       "name": "get_hrv_trend",
@@ -436,6 +468,10 @@
       "description": "Get curated morning wellness snapshot for gate decisions."
     },
     {
+      "name": "get_naps",
+      "description": "Get the naps recorded on a day."
+    },
+    {
       "name": "get_non_completed_badge_challenges",
       "description": "Get badge challenges currently in progress (not yet completed)"
     },
@@ -460,8 +496,20 @@
       "description": "Get personal records for user"
     },
     {
+      "name": "get_power_curve",
+      "description": "Get Garmin's best power per duration over a period, without FIT downloads."
+    },
+    {
       "name": "get_power_duration_curve",
       "description": "Get season-best Power Duration Curve across recent activities."
+    },
+    {
+      "name": "get_power_to_weight_history",
+      "description": "Get power-to-weight (W/kg at threshold) over a period."
+    },
+    {
+      "name": "get_power_zones",
+      "description": "Get the saved power zones and FTP per sport."
     },
     {
       "name": "get_pregnancy_summary",
@@ -474,6 +522,10 @@
     {
       "name": "get_progress_summary_between_dates",
       "description": "Get progress summary for a metric between dates"
+    },
+    {
+      "name": "get_race_prediction_history",
+      "description": "Get how predicted 5K, 10K, half and marathon times changed (seconds)."
     },
     {
       "name": "get_race_predictions",
@@ -500,6 +552,14 @@
       "description": "Get resting heart rate data"
     },
     {
+      "name": "get_rhr_trend",
+      "description": "Get daily resting heart rate over a period of up to one year."
+    },
+    {
+      "name": "get_running_economy",
+      "description": "Get Garmin's running economy score."
+    },
+    {
       "name": "get_running_tolerance",
       "description": "Get Running Tolerance for a single day."
     },
@@ -516,6 +576,14 @@
       "description": "Get full sleep data with all details"
     },
     {
+      "name": "get_sleep_score_history",
+      "description": "Get the sleep score of each night over a long period in one call."
+    },
+    {
+      "name": "get_sleep_stats",
+      "description": "Get average sleep duration, need, score and heart rate over a period."
+    },
+    {
       "name": "get_sleep_summary",
       "description": "Get sleep summary with only essential metrics (lightweight version)"
     },
@@ -526,6 +594,10 @@
     {
       "name": "get_spo2_data",
       "description": "Get SpO2 (blood oxygen) data"
+    },
+    {
+      "name": "get_stamina_curve",
+      "description": "Get the stamina curve: how long each effort level can be held."
     },
     {
       "name": "get_stats",
@@ -556,6 +628,10 @@
       "description": "Get training effect data for a specific activity."
     },
     {
+      "name": "get_training_load_activities",
+      "description": "Get the training load and training effect label of each activity."
+    },
+    {
       "name": "get_training_load_balance",
       "description": "Get Garmin's Load Focus \u2014 the distribution of the trailing-month"
     },
@@ -572,12 +648,20 @@
       "description": "Get training readiness data with curated metrics"
     },
     {
+      "name": "get_training_readiness_history",
+      "description": "Get one training readiness score per day over a period."
+    },
+    {
       "name": "get_training_status",
       "description": "Get training status with curated metrics"
     },
     {
       "name": "get_unit_system",
       "description": "Get user's preferred unit system from profile"
+    },
+    {
+      "name": "get_upcoming_events",
+      "description": "Get the next races and events, and the primary (goal) race."
     },
     {
       "name": "get_user_profile",
@@ -658,6 +742,10 @@
     {
       "name": "schedule_workouts",
       "description": "Schedule multiple workouts to specific calendar dates"
+    },
+    {
+      "name": "search_activities",
+      "description": "Search activities by name, type, date, distance or duration."
     },
     {
       "name": "search_foods",

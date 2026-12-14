@@ -41,6 +41,14 @@ MINIMAL_TOOLS = CORE_TOOLS | frozenset(
 
 HEALTH_TOOLS = CORE_TOOLS | frozenset(
     {
+        # coaching
+        "get_training_readiness_history",
+        "get_rhr_trend",
+        "get_hrv_range",
+        "get_health_status",
+        "get_sleep_score_history",
+        "get_sleep_stats",
+        "get_naps",
         # health_wellness
         "get_all_day_events",
         "get_all_day_stress",
@@ -101,6 +109,12 @@ HEALTH_TOOLS = CORE_TOOLS | frozenset(
 
 ACTIVITIES_TOOLS = CORE_TOOLS | frozenset(
     {
+        # coaching
+        "get_activity_power_curve",
+        "get_activity_workout",
+        "get_fastest_splits",
+        "search_activities",
+        "get_power_curve",
         # activity_management
         "count_activities",
         "create_manual_activity",
@@ -180,6 +194,27 @@ WORKOUTS_TOOLS = CORE_TOOLS | frozenset(
 
 TRAINING_TOOLS = CORE_TOOLS | frozenset(
     {
+        # coaching
+        "get_ftp_history",
+        "get_power_curve",
+        "get_activity_power_curve",
+        "get_power_zones",
+        "get_power_to_weight_history",
+        "get_cycling_ability",
+        "get_stamina_curve",
+        "get_running_economy",
+        "get_race_prediction_history",
+        "get_fastest_splits",
+        "get_training_load_activities",
+        "get_training_readiness_history",
+        "get_rhr_trend",
+        "get_hrv_range",
+        "get_health_status",
+        "get_heat_altitude_acclimation_history",
+        "get_sleep_score_history",
+        "get_sleep_stats",
+        "get_upcoming_events",
+        "get_activity_workout",
         # training
         "get_acclimation",
         "get_cycling_ftp",
