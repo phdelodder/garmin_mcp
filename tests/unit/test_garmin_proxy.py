@@ -83,6 +83,9 @@ class TestGarminProxy:
                 proxy.get_activities()
             assert "did not return within" in str(exc.value)
             assert "GARMIN_MCP_CALL_TIMEOUT" in str(exc.value)
+            # The abandoned request may still complete, so a write must not be
+            # repeated blindly.
+            assert "for a change, first check whether it was saved" in str(exc.value)
         finally:
             blocked.set()  # release the abandoned worker thread
 
@@ -154,9 +157,8 @@ def test_proxy_classifies_real_library_http_error_shape(status, hint):
         f"API Error {status} - rejected"
     )
     proxy = _GarminProxy(garmin, timeout=0)
-    # garminconnect >=0.3.6 classifies 401/429 into their specific subclasses
-    # before this call even reaches _GarminProxy, instead of always raising
-    # the generic GarminConnectConnectionError older versions used.
+    # Since garminconnect 0.3.21 the connectapi wrapper re-raises 401 as
+    # GarminConnectAuthenticationError and 429 as GarminConnectTooManyRequestsError.
     with pytest.raises((
         GarminConnectConnectionError,
         GarminConnectAuthenticationError,

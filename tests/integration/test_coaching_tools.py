@@ -15,8 +15,6 @@ CASES = [
     ("get_ftp_history", RANGE, "get_functional_threshold_power_range", [{"value": 226.0}], "226.0"),
     ("get_power_curve", RANGE, "get_power_curve", {"entries": [{"duration": 1, "power": 649}]}, "649"),
     ("get_activity_power_curve", {"activity_id": 1}, "get_activity_power_curve", {"maxAvgPower_1": 433}, "433"),
-    ("get_power_zones", {}, "get_power_zones", [{"sport": "CYCLING"}], "CYCLING"),
-    ("get_power_zones", {"sport": "running"}, "get_power_zones_for_sport", {"sport": "RUNNING"}, "RUNNING"),
     ("get_power_to_weight_history", RANGE, "get_power_to_weight_range", [{"value": 3.3}], "3.3"),
     ("get_cycling_ability", {}, "get_cycling_ability", {"aerobicEndurance": 81}, "81"),
     ("get_cycling_ability", {"start_date": "2026-09-01", "date": "2026-09-30"}, "get_cycling_ability_range",

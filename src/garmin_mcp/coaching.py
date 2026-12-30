@@ -170,24 +170,6 @@ def register_tools(app):
             return f"Error retrieving activity power curve: {str(e)}"
 
     @app.tool()
-    async def get_power_zones(sport: Optional[str] = None) -> str:
-        """Get the saved power zones and FTP per sport.
-
-        zoneNFloor is the lowest wattage of zone N.
-
-        Args:
-            sport: Optional sport such as cycling or running; all when omitted.
-        """
-        try:
-            if sport is None:
-                data = garmin_client.get_power_zones()
-            else:
-                data = garmin_client.get_power_zones_for_sport(sport.upper())
-            return _result(data, "No power zones found.")
-        except Exception as e:
-            return f"Error retrieving power zones: {str(e)}"
-
-    @app.tool()
     async def get_power_to_weight_history(
         start_date: str,
         end_date: str,

@@ -5,8 +5,7 @@ where tokens exist but Garmin rejects them, and the case where garmin-mcp-auth
 saved to a different directory than the server reads.
 """
 
-from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 import requests
@@ -121,10 +120,11 @@ def test_interactive_fallback_explains_before_password_login(monkeypatch, tmp_pa
 def _real_library_login_error(token_dir, request_error):
     """Run garminconnect's real token login with every API request raising `request_error`.
 
-    The pinned garminconnect (0.3.22) wraps the failed profile fetch in an
-    error from the underlying one: GarminConnectAuthenticationError for a
-    401/403, GarminConnectConnectionError for network and server failures.
-    That is the shape init_api actually sees.
+    Returns the exception init_api actually sees. Since garminconnect 0.3.21 a
+    failed profile fetch is classified by HTTP status: 401/403 raise
+    GarminConnectAuthenticationError, network errors and 5xx raise
+    GarminConnectConnectionError("Login failed: Failed to retrieve social
+    profile: ...").
     """
     import garminconnect
     from garminconnect.client import Client
@@ -132,12 +132,20 @@ def _real_library_login_error(token_dir, request_error):
     def failing_request(self, method, path, **kwargs):
         raise request_error
 
-    with patch.object(Client, "_run_request", failing_request), patch("garminconnect.time.sleep"):
+    with patch.object(Client, "_run_request", failing_request), patch("garminconnect.time.sleep"), \
+            patch("garminconnect.api.base.time.sleep"):
         with pytest.raises(
             (GarminConnectAuthenticationError, GarminConnectConnectionError)
         ) as excinfo:
             garminconnect.Garmin().login(str(token_dir))
     return excinfo.value
+
+
+def _http_error(status, message):
+    """A transport error shaped like garminconnect's: the response carries the status."""
+    error = GarminConnectConnectionError(message)
+    error.response = Mock(status_code=status)
+    return error
 
 
 @pytest.mark.parametrize(
@@ -147,7 +155,7 @@ def _real_library_login_error(token_dir, request_error):
             "Max retries exceeded with url: /userprofile-service/socialProfile (NameResolutionError)"
         ),
         requests.exceptions.ReadTimeout("Read timed out. (read timeout=15)"),
-        GarminConnectConnectionError("API Error 503 - Service Unavailable"),
+        _http_error(503, "API Error 503 - Service Unavailable"),
     ],
     ids=["dns-failure", "timeout", "garmin-503"],
 )
@@ -174,10 +182,9 @@ def test_rejected_profile_fetch_still_reports_rejected_tokens(
     """A 401 in the cause chain is a real rejection, not an outage."""
     token_dir = tmp_path / "tokens"
     _write_tokens(token_dir)
-    # The transport attaches the HTTP response; the library reads its status.
-    rejection = GarminConnectConnectionError("API Error 401 - Unauthorized")
-    rejection.response = SimpleNamespace(status_code=401)
-    error = _real_library_login_error(token_dir, rejection)
+    error = _real_library_login_error(
+        token_dir, _http_error(401, "API Error 401 - Unauthorized")
+    )
     assert isinstance(error, GarminConnectAuthenticationError)
 
     result = _init_api_with_failure(monkeypatch, token_dir, error)
