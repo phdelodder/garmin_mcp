@@ -7,14 +7,11 @@ import datetime
 import math
 import re
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union
-from garminconnect import (
-    GarminConnectAuthenticationError,
-    GarminConnectConnectionError,
-    GarminConnectTooManyRequestsError,
-)
 
 from garmin_mcp.ids import validate_date
-from .write_errors import WriteTracker
+from garmin_mcp.request_errors import should_stop
+from garmin_mcp.tool_deadline import ToolDeadlineExceeded, partial_range
+from .write_errors import WriteTracker, _upstream
 
 # The garmin_client will be set by the main file
 garmin_client = None
@@ -463,16 +460,11 @@ def _get_max_metrics_range(
 def _is_fatal_trend_error(exc: Exception) -> bool:
     """Stop endpoint fallbacks for authentication, rate limits, or outages.
 
-    garminconnect 0.3.2 wraps all HTTP statuses in connection errors, carrying
-    the status in the message rather than on a response object.
+    Unlike a batch of separate items, a trend asks one endpoint about one day
+    after another, so any server error counts as an outage.
     """
-    if isinstance(exc, (GarminConnectAuthenticationError, GarminConnectTooManyRequestsError)):
-        return True
-    match = re.search(r"\bAPI Error (\d{3})\b", str(exc))
-    status = int(match.group(1)) if match else None
-    if status is not None:
-        return status in (401, 429) or status >= 500
-    return isinstance(exc, GarminConnectConnectionError)
+    status, _ = _upstream(exc)
+    return should_stop(exc) or (status is not None and status >= 500)
 
 
 def _is_forbidden_error(exc: Exception) -> bool:
@@ -1898,6 +1890,8 @@ def register_tools(app):
 
         Recommended range: 4-8 weeks. Maximum: 90 days.
         Empty days are skipped; a failed daily request returns an error.
+        If the time limit is reached, returns the days read so far with
+        continue_from, the start_date for the next call.
 
         Args:
             start_date: Start date in YYYY-MM-DD format
@@ -1917,6 +1911,7 @@ def register_tools(app):
             return "end_date must be on or after start_date."
 
         trend = []
+        partial: Dict[str, Any] = {}
         try:
             devices = garmin_client.get_devices()
         except Exception as e:
@@ -1969,7 +1964,9 @@ def register_tools(app):
                                 readiness, date_str, _primary_device_id(devices)
                             )
                         except Exception as e:
-                            if _is_fatal_trend_error(e):
+                            if _is_fatal_trend_error(e) or isinstance(
+                                e, ToolDeadlineExceeded
+                            ):
                                 raise
                             atl, readiness_reason = None, "readiness_unavailable"
                             entry["readiness_error"] = str(e)
@@ -2027,16 +2024,20 @@ def register_tools(app):
                     if len(entry) > 1:  # has more than just date
                         trend.append(entry)
             except Exception as e:
+                if isinstance(e, ToolDeadlineExceeded) and current > start:
+                    partial = partial_range(date_str, end_date)
+                    break
                 return f"Error retrieving training load data for {date_str}: {e}"
             current += datetime.timedelta(days=1)
 
-        if not trend:
+        if not trend and not partial:
             return f"No training load data found between {start_date} and {end_date}."
 
         return json.dumps({
             "start_date": start_date,
             "end_date": end_date,
             "days_with_data": len(trend),
+            **partial,
             "trend": trend,
         }, indent=2)
 
@@ -2158,6 +2159,8 @@ def register_tools(app):
 
         Recommended range: 7-21 days. Maximum: 30 days.
         Empty days are skipped; a failed daily request returns an error.
+        If the time limit is reached, returns the days read so far with
+        continue_from, the start_date for the next call.
 
         Args:
             start_date: Start date in YYYY-MM-DD format
@@ -2177,6 +2180,7 @@ def register_tools(app):
             return "end_date must be on or after start_date."
 
         trend = []
+        partial: Dict[str, Any] = {}
         current = start
         while current <= end:
             date_str = current.isoformat()
@@ -2203,10 +2207,13 @@ def register_tools(app):
                     if len(entry) > 1:
                         trend.append(entry)
             except Exception as e:
+                if isinstance(e, ToolDeadlineExceeded) and current > start:
+                    partial = partial_range(date_str, end_date)
+                    break
                 return f"Error retrieving HRV data for {date_str}: {e}"
             current += datetime.timedelta(days=1)
 
-        if not trend:
+        if not trend and not partial:
             return f"No HRV data found between {start_date} and {end_date}."
 
         # Compute the period average from the available nightly values
@@ -2219,6 +2226,7 @@ def register_tools(app):
             "start_date": start_date,
             "end_date": end_date,
             "days_with_data": len(trend),
+            **partial,
             "period_avg_hrv_ms": rolling_avg,
             "trend": trend,
         }, indent=2)
@@ -2250,6 +2258,8 @@ def register_tools(app):
         Endpoint-specific failures remain visible in request_errors when a
         fallback succeeds. Authentication, rate-limit, and connection failures
         stop the request.
+        If the time limit is reached, returns the days read so far with
+        continue_from, the start_date for the next call.
 
         Garmin keeps separate running and cycling VO2 max series. The
         response's "sport" says which one the trend is. "auto" (default)
@@ -2281,6 +2291,7 @@ def register_tools(app):
             "cycling": [],
         }
         request_errors = []
+        partial: Dict[str, Any] = {}
 
         def add_measurements(measurement_date, measurements, source):
             for sport, vo2 in measurements.items():
@@ -2343,7 +2354,10 @@ def register_tools(app):
                         if not measurements:
                             break
                 except Exception as e:
-                    if _is_fatal_trend_error(e):
+                    if isinstance(e, ToolDeadlineExceeded) and current > start:
+                        partial = partial_range(date_str, end_date)
+                        break
+                    if _is_fatal_trend_error(e) or isinstance(e, ToolDeadlineExceeded):
                         return f"Error retrieving VO2 max data for {date_str}: {e}"
                     request_errors.append({"source": method_name, "date": date_str, "error": str(e)})
                     continue
@@ -2352,6 +2366,10 @@ def register_tools(app):
                 source = method_name
                 break
 
+            if partial:
+                # Carry values forward only up to the last day that was read.
+                end = current - datetime.timedelta(days=1)
+                break
             add_measurements(date_str, measurements, source)
             current += datetime.timedelta(days=1)
 
@@ -2393,7 +2411,7 @@ def register_tools(app):
 
         current_estimate = None
         current_sport = None
-        if not any(summary["trend"] for summary in summaries.values()):
+        if not partial and not any(summary["trend"] for summary in summaries.values()):
             try:
                 profile = garmin_client.get_user_profile()
             except Exception as e:
@@ -2422,6 +2440,7 @@ def register_tools(app):
         response: Dict[str, Any] = {
             "start_date": start_date,
             "end_date": end_date,
+            **partial,
         }
         if sport == "both":
             response["sport"] = "both"
@@ -2456,6 +2475,8 @@ def register_tools(app):
 
         Recommended range: 7-21 days. Maximum: 30 days.
         Empty days are skipped; a failed daily request returns an error.
+        If the time limit is reached, returns the days read so far with
+        continue_from, the start_date for the next call.
 
         Args:
             start_date: Start date in YYYY-MM-DD format
@@ -2475,6 +2496,7 @@ def register_tools(app):
             return "end_date must be on or after start_date."
 
         trend = []
+        partial: Dict[str, Any] = {}
         current = start
         while current <= end:
             date_str = current.isoformat()
@@ -2497,10 +2519,13 @@ def register_tools(app):
                     if len(entry) > 1:
                         trend.append(entry)
             except Exception as e:
+                if isinstance(e, ToolDeadlineExceeded) and current > start:
+                    partial = partial_range(date_str, end_date)
+                    break
                 return f"Error retrieving respiration data for {date_str}: {e}"
             current += datetime.timedelta(days=1)
 
-        if not trend:
+        if not trend and not partial:
             return f"No respiration data found between {start_date} and {end_date}."
 
         sleep_values = [e["avg_sleep_breaths_per_min"] for e in trend if "avg_sleep_breaths_per_min" in e]
@@ -2510,6 +2535,7 @@ def register_tools(app):
             "start_date": start_date,
             "end_date": end_date,
             "days_with_data": len(trend),
+            **partial,
             "period_avg_sleep_breaths_per_min": avg_sleep_overall,
             "trend": trend,
         }, indent=2)
